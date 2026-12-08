@@ -22,4 +22,8 @@ public class Result<T> {
         r.message = message;
         return r;
     }
+
+    public static Result<Void> success() {
+        return success(null);
+    }
 }

@@ -5,3 +5,4 @@ import org.example.entity.UserDO;
 
 public interface UserMapper extends BaseMapper<UserDO> {
 }
+
