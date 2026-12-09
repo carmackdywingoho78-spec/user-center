@@ -1,0 +1,45 @@
+# ShardingSphere 分片配置：放在 src/main/resources/shardingsphere-config.yaml
+# 数据源：真实的 MySQL 连接，从 application.yml 挪到这里
+dataSources:
+  ds_0:
+    dataSourceClassName: com.zaxxer.hikari.HikariDataSource
+    driverClassName: com.mysql.cj.jdbc.Driver
+    jdbcUrl: jdbc:mysql://localhost:3306/user_center?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    username: root
+    password: root
+
+rules:
+  # ① 分片规则：哪些逻辑表要分、按什么字段分、怎么算落到哪张表
+  - !SHARDING
+    # HASH_MOD 属于"自动分片算法"，必须配在 autoTables 下（不是 tables）
+    # autoTables 只需告诉它数据源 + 分几片，物理表名自动按 逻辑表名_序号 对应 t_link_0 ~ t_link_15
+    autoTables:
+      t_link:                                     # 代码里写的逻辑表名
+        actualDataSources: ds_0
+        shardingStrategy:
+          standard:
+            shardingColumn: gid                   # 分片键：gid
+            shardingAlgorithmName: link_table_hash_mod
+      t_link_goto:
+        actualDataSources: ds_0
+        shardingStrategy:
+          standard:
+            shardingColumn: full_short_url        # 分片键：完整短链
+            shardingAlgorithmName: link_goto_table_hash_mod
+    shardingAlgorithms:
+      link_table_hash_mod:
+        type: HASH_MOD                            # 取 hashCode，再对 16 取模
+        props:
+          sharding-count: 16
+      link_goto_table_hash_mod:
+        type: HASH_MOD
+        props:
+          sharding-count: 16
+
+  # ② 不分表的表（t_group、用户表……）：原样放行，不登记会报"表不存在"
+  - !SINGLE
+    tables:
+      - "*.*"
+
+props:
+  sql-show: true    # 控制台打印"逻辑 SQL"和"实际执行的 SQL"，学习时很有用
