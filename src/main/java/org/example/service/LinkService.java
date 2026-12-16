@@ -17,6 +17,8 @@ import org.example.mapper.GroupMapper;
 import org.example.mapper.LinkGotoMapper;
 import org.example.mapper.LinkMapper;
 import org.example.util.ShortUriUtil;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -36,6 +38,7 @@ public class LinkService {
     private final LinkGotoMapper linkGotoMapper;
     private final GroupMapper groupMapper;
     private final StringRedisTemplate stringRedisTemplate;
+    private final RedissonClient redissonClient;
 
     @Value("${short-link.domain}")      // 读 yml 里的 nurl.ink
     private String domain;
@@ -117,27 +120,35 @@ public class LinkService {
 
         // 1. 先查缓存
         String cached = stringRedisTemplate.opsForValue().get(key);
-        if (cached != null) {
-            if (RedisKeyConstant.NULL_VALUE.equals(cached)) {                 // 填空 1
-                response.sendError(404);
-                return;
+
+        // 2. 没命中 → 抢锁，只放一个人去查库
+        if (cached == null) {
+            RLock lock = redissonClient.getLock(RedisKeyConstant.LOCK_GOTO_SHORT_LINK_KEY + fullShortUrl);
+            lock.lock();
+            try {
+                cached = stringRedisTemplate.opsForValue().get(key);   // 填空：双重检查，拿到锁后再干什么？
+                if (cached == null) {
+                    String originUrl = queryOriginUrlFromDb(fullShortUrl);
+                    if (originUrl == null) {
+                        cached = RedisKeyConstant.NULL_VALUE;
+                        stringRedisTemplate.opsForValue().set(key, cached, 30, TimeUnit.SECONDS);
+                    } else {
+                        cached = originUrl;
+                        long ttl = 24 * 60 * 60 + RandomUtil.randomInt(0, 600);
+                        stringRedisTemplate.opsForValue().set(key, cached, ttl, TimeUnit.SECONDS);
+                    }
+                }
+            } finally {
+                lock.unlock();   // 放在 finally 里，查库报错也一定会释放锁
             }
-            response.sendRedirect(cached);
-            return;
         }
 
-        // 2. 缓存没有，查库（就是调用你刚写的那个方法）
-        String originUrl = queryOriginUrlFromDb(fullShortUrl);
-
-        // 3. 查完存进缓存
-        if (originUrl == null) {
-            stringRedisTemplate.opsForValue().set(key, RedisKeyConstant.NULL_VALUE, 30, TimeUnit.SECONDS);                      // 填空 2
+        // 3. 统一处理结果
+        if (RedisKeyConstant.NULL_VALUE.equals(cached)) {
             response.sendError(404);
             return;
         }
-        long ttl = 24 * 60 * 60 + RandomUtil.randomInt(0, 600);
-        stringRedisTemplate.opsForValue().set(key, originUrl, ttl, TimeUnit.SECONDS);
-        response.sendRedirect(originUrl);
+        response.sendRedirect(cached);
     }
 
 
@@ -154,4 +165,6 @@ public class LinkService {
                 .eq(LinkDO::getEnableStatus, 0));
         return link == null ? null : link.getOriginUrl();
     }
+
+
 }
