@@ -1,6 +1,7 @@
 package org.example.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 
 import org.example.common.ClientException;
@@ -19,6 +20,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.IOException;
 import java.util.Date;
 import java.util.UUID;
 
@@ -102,5 +104,31 @@ public class LinkService {
             }
         }
         throw new ClientException("短链接生成太频繁，请稍后再试");
+    }
+
+    public void restoreUrl(String shortUri, HttpServletResponse response) throws IOException {
+        // 1. 拼完整短链
+        String fullShortUrl = domain + "/" + shortUri;;
+
+        // 2. 查路由表拿 gid（按 full_short_url 分片 → 只查 1 张）
+        LinkGotoDO linkGoto = linkGotoMapper.selectOne(new LambdaQueryWrapper<LinkGotoDO>()
+                .eq(LinkGotoDO::getFullShortUrl, fullShortUrl));
+        if (linkGoto == null) {
+            response.sendError(404);   // 短链不存在
+            return;
+        }
+
+        // 3. 带着 gid 查主表（按 gid 分片 → 只查 1 张）
+        LinkDO link = linkMapper.selectOne(new LambdaQueryWrapper<LinkDO>()
+                .eq(LinkDO::getGid,linkGoto.getGid())
+                .eq(LinkDO::getFullShortUrl, fullShortUrl)
+                .eq(LinkDO::getEnableStatus, 0));   // 0 = 启用
+        if (link == null) {
+            response.sendError(404);  // 被删了或被停用了，怎么处理？
+            return;
+        }
+
+        // 4. 跳转
+        response.sendRedirect(link.getOriginUrl());
     }
 }

@@ -16,6 +16,6 @@ public class WebConfig implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(loginInterceptor)
                 .addPathPatterns("/**")                 // 拦截所有路径
-                .excludePathPatterns("/api/user/register","/api/user/login");   // 填空：放行哪两个接口？写完整路径
+                .excludePathPatterns("/api/user/register","/api/user/login","/*");   // 填空：放行哪两个接口？写完整路径
     }
 }

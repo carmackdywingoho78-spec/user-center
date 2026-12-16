@@ -6,10 +6,7 @@ import org.example.common.Result;
 import org.example.dto.LinkCreateReqDTO;
 import org.example.dto.LinkCreateRespDTO;
 import org.example.service.LinkService;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequiredArgsConstructor
@@ -22,4 +19,5 @@ public class LinkController {
     public Result<LinkCreateRespDTO> create(@RequestBody @Valid LinkCreateReqDTO req) {
         return Result.success(linkService.createLink(req));
     }
+
 }
