@@ -1,10 +1,12 @@
 package org.example.service;
 
+import cn.hutool.core.util.RandomUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 
 import org.example.common.ClientException;
+import org.example.common.RedisKeyConstant;
 import org.example.common.UserContext;
 import org.example.dto.LinkCreateReqDTO;
 import org.example.dto.LinkCreateRespDTO;
@@ -17,12 +19,14 @@ import org.example.mapper.LinkMapper;
 import org.example.util.ShortUriUtil;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
 import java.util.Date;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 @Service
 @RequiredArgsConstructor
@@ -31,6 +35,7 @@ public class LinkService {
     private final LinkMapper linkMapper;
     private final LinkGotoMapper linkGotoMapper;
     private final GroupMapper groupMapper;
+    private final StringRedisTemplate stringRedisTemplate;
 
     @Value("${short-link.domain}")      // 读 yml 里的 nurl.ink
     private String domain;
@@ -107,28 +112,46 @@ public class LinkService {
     }
 
     public void restoreUrl(String shortUri, HttpServletResponse response) throws IOException {
-        // 1. 拼完整短链
-        String fullShortUrl = domain + "/" + shortUri;;
+        String fullShortUrl = domain + "/" + shortUri;
+        String key = RedisKeyConstant.GOTO_SHORT_LINK_KEY + fullShortUrl;
 
-        // 2. 查路由表拿 gid（按 full_short_url 分片 → 只查 1 张）
+        // 1. 先查缓存
+        String cached = stringRedisTemplate.opsForValue().get(key);
+        if (cached != null) {
+            if (RedisKeyConstant.NULL_VALUE.equals(cached)) {                 // 填空 1
+                response.sendError(404);
+                return;
+            }
+            response.sendRedirect(cached);
+            return;
+        }
+
+        // 2. 缓存没有，查库（就是调用你刚写的那个方法）
+        String originUrl = queryOriginUrlFromDb(fullShortUrl);
+
+        // 3. 查完存进缓存
+        if (originUrl == null) {
+            stringRedisTemplate.opsForValue().set(key, RedisKeyConstant.NULL_VALUE, 30, TimeUnit.SECONDS);                      // 填空 2
+            response.sendError(404);
+            return;
+        }
+        long ttl = 24 * 60 * 60 + RandomUtil.randomInt(0, 600);
+        stringRedisTemplate.opsForValue().set(key, originUrl, ttl, TimeUnit.SECONDS);
+        response.sendRedirect(originUrl);
+    }
+
+
+    /** 查库拿原始链接，查不到返回 null */
+    private String queryOriginUrlFromDb(String fullShortUrl) {
         LinkGotoDO linkGoto = linkGotoMapper.selectOne(new LambdaQueryWrapper<LinkGotoDO>()
                 .eq(LinkGotoDO::getFullShortUrl, fullShortUrl));
         if (linkGoto == null) {
-            response.sendError(404);   // 短链不存在
-            return;
+            return null;
         }
-
-        // 3. 带着 gid 查主表（按 gid 分片 → 只查 1 张）
         LinkDO link = linkMapper.selectOne(new LambdaQueryWrapper<LinkDO>()
-                .eq(LinkDO::getGid,linkGoto.getGid())
+                .eq(LinkDO::getGid, linkGoto.getGid())
                 .eq(LinkDO::getFullShortUrl, fullShortUrl)
-                .eq(LinkDO::getEnableStatus, 0));   // 0 = 启用
-        if (link == null) {
-            response.sendError(404);  // 被删了或被停用了，怎么处理？
-            return;
-        }
-
-        // 4. 跳转
-        response.sendRedirect(link.getOriginUrl());
+                .eq(LinkDO::getEnableStatus, 0));
+        return link == null ? null : link.getOriginUrl();
     }
 }
