@@ -2,6 +2,7 @@ package org.example.service;
 
 import cn.hutool.core.util.RandomUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 
@@ -10,6 +11,7 @@ import org.example.common.RedisKeyConstant;
 import org.example.common.UserContext;
 import org.example.dto.LinkCreateReqDTO;
 import org.example.dto.LinkCreateRespDTO;
+import org.example.dto.LinkUpdateReqDTO;
 import org.example.entity.GroupDO;
 import org.example.entity.LinkDO;
 import org.example.entity.LinkGotoDO;
@@ -166,5 +168,79 @@ public class LinkService {
         return link == null ? null : link.getOriginUrl();
     }
 
+    // ======================= 修改短链 =======================
+    // 注意：这里故意【不加】@Transactional。
+    // 只有一条 update 语句，它执行完就自动提交了，接着删缓存，顺序就是"先更新库，再删缓存"。
+    // 如果加了事务，删缓存会发生在【提交之前】，别人可能在提交前把旧值又读回 Redis。
+    public void updateLink(LinkUpdateReqDTO req) {
+        // 1. 校验分组是不是当前用户的（防止改别人的短链）
+        checkGroupBelongsToUser(req.getGid());
+
+        // 2. 更新 t_link。where 条件必须带 gid：gid 是分片键，
+        //    带上它 ShardingSphere 只改 1 张分表；不带就会 16 张表全扫一遍
+        LambdaUpdateWrapper<LinkDO> wrapper = new LambdaUpdateWrapper<LinkDO>()
+                .eq(LinkDO::getGid, req.getGid())
+                .eq(LinkDO::getFullShortUrl, req.getFullShortUrl())
+                .set(LinkDO::getOriginUrl, req.getOriginUrl())
+                .set(LinkDO::getDescribe, req.getDescribe())
+                .set(LinkDO::getValidDateType, req.getValidDateType() == null ? 0 : req.getValidDateType())
+                .set(LinkDO::getValidDate, req.getValidDate())
+                .set(LinkDO::getUpdateTime, new Date());
+        if (req.getEnableStatus() != null) {
+            wrapper.set(LinkDO::getEnableStatus, req.getEnableStatus());
+        }
+        // 填空 ①：执行更新，拿到"影响了几行"
+        int rows = linkMapper.update(null,wrapper); // ← 改成调用 linkMapper 的 update 方法（实体传 null，条件传 wrapper）
+
+        // 填空 ②：一行都没改到，说明这个分组下没有这条短链（或已被删除），该怎么处理？
+        //        提示：参考 createLink 里分组不存在时怎么做的
+        if(rows==0){
+            throw new ClientException("短链接不存在");
+        }
+
+        // 3. 填空 ③：库改完了，删掉跳转缓存（key 怎么拼？参考 restoreUrl）
+        //        为什么是"删"而不是"把新值 set 进去"？写在讲解里了
+        String key = RedisKeyConstant.GOTO_SHORT_LINK_KEY + req.getFullShortUrl();
+        stringRedisTemplate.delete(key);
+    }
+
+    // ======================= 删除短链 =======================
+    // 逻辑删除：不真删行，把 del_flag 改成 1，同时把 del_time 改成当前时间戳。
+    // 为什么还要改 del_time？唯一索引是 (full_short_url, del_time)：
+    //   未删除的都是 del_time=0；删掉的变成时间戳，就不会和以后同名的新短链冲突。
+    // MyBatis-Plus 自带的 deleteById 只会改 del_flag，不会改 del_time，所以这里自己写 update。
+    public void deleteLink(String gid, String fullShortUrl) {
+        // 1. 填空 ④：校验分组归属（一行代码，用下面的 checkGroupBelongsToUser）
+        checkGroupBelongsToUser(gid);
+        // 2. 逻辑删除。@TableLogic 会自动在 where 里加 del_flag = 0，所以删过的不会被删第二次
+        LambdaUpdateWrapper<LinkDO> wrapper = new LambdaUpdateWrapper<LinkDO>()
+                .eq(LinkDO::getGid, gid)
+                .eq(LinkDO::getFullShortUrl, fullShortUrl)
+                .set(LinkDO::getDelFlag, 1)
+                // 填空 ⑤：把 del_time 设成当前毫秒时间戳（System.???）
+                .set(LinkDO::getDelTime,System.currentTimeMillis())
+                .set(LinkDO::getUpdateTime, new Date());
+        int rows = linkMapper.update(null, wrapper);
+        if (rows == 0) {
+            throw new ClientException("短链接不存在");
+        }
+
+        // 3. 填空 ⑥：删缓存（和修改里的填空 ③ 一样）
+        String key = RedisKeyConstant.GOTO_SHORT_LINK_KEY + fullShortUrl;
+        stringRedisTemplate.delete(key);
+        // 说明：t_link_goto 路由表那一行这里先不删。
+        //   留着它，generateShortUri 查重时这个短链码就不会被别人再用，避免"旧短链被别人复用"。
+        //   跳转时 queryOriginUrlFromDb 查 t_link 会因为 del_flag=1 查不到 → 返回 404，没问题。
+    }
+
+    /** 校验分组属于当前登录用户，不属于就抛异常 */
+    private void checkGroupBelongsToUser(String gid) {
+        boolean groupExists = groupMapper.exists(new LambdaQueryWrapper<GroupDO>()
+                .eq(GroupDO::getUsername, UserContext.get())
+                .eq(GroupDO::getGid, gid));
+        if (!groupExists) {
+            throw new ClientException("分组不存在");
+        }
+    }
 
 }
