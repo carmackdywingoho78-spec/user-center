@@ -3,6 +3,9 @@ package org.example.service;
 import cn.hutool.core.util.RandomUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import cn.hutool.core.bean.BeanUtil;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 
@@ -11,6 +14,8 @@ import org.example.common.RedisKeyConstant;
 import org.example.common.UserContext;
 import org.example.dto.LinkCreateReqDTO;
 import org.example.dto.LinkCreateRespDTO;
+import org.example.dto.LinkPageReqDTO;
+import org.example.dto.LinkPageRespDTO;
 import org.example.dto.LinkUpdateReqDTO;
 import org.example.entity.GroupDO;
 import org.example.entity.LinkDO;
@@ -55,6 +60,16 @@ public class LinkService {
         if (!groupExists) {
             throw new ClientException("分组不存在");
         }
+
+        // 1.5 过期填空 D：有效期校验。选了"自定义"(validDateType == 1) 时：
+        //   validDate 为空，或者早于现在 → throw new ClientException("有效期必须晚于当前时间")
+        //   提示：Integer 比较用 Integer.valueOf(1).equals(req.getValidDateType())，避免空指针
+        if (Integer.valueOf(1).equals(req.getValidDateType())) {
+            if (req.getValidDate() == null || req.getValidDate().before(new Date())) {
+                throw new ClientException("有效期必须晚于当前时间");
+            }
+        }
+
 
         // 2. 生成短链码
         String shortUri = generateShortUri(req.getOriginUrl());
@@ -130,13 +145,13 @@ public class LinkService {
             try {
                 cached = stringRedisTemplate.opsForValue().get(key);   // 填空：双重检查，拿到锁后再干什么？
                 if (cached == null) {
-                    String originUrl = queryOriginUrlFromDb(fullShortUrl);
-                    if (originUrl == null) {
+                    LinkDO link = queryLinkFromDb(fullShortUrl);
+                    if (link == null) {
                         cached = RedisKeyConstant.NULL_VALUE;
                         stringRedisTemplate.opsForValue().set(key, cached, 30, TimeUnit.SECONDS);
                     } else {
-                        cached = originUrl;
-                        long ttl = 24 * 60 * 60 + RandomUtil.randomInt(0, 600);
+                        cached = link.getOriginUrl();
+                        long ttl = calcCacheSeconds(link);
                         stringRedisTemplate.opsForValue().set(key, cached, ttl, TimeUnit.SECONDS);
                     }
                 }
@@ -154,8 +169,8 @@ public class LinkService {
     }
 
 
-    /** 查库拿原始链接，查不到返回 null */
-    private String queryOriginUrlFromDb(String fullShortUrl) {
+    /** 查库拿短链，查不到 / 已停用 / 已过期 都返回 null（跳转时统一当 404 处理） */
+    private LinkDO queryLinkFromDb(String fullShortUrl) {
         LinkGotoDO linkGoto = linkGotoMapper.selectOne(new LambdaQueryWrapper<LinkGotoDO>()
                 .eq(LinkGotoDO::getFullShortUrl, fullShortUrl));
         if (linkGoto == null) {
@@ -165,7 +180,35 @@ public class LinkService {
                 .eq(LinkDO::getGid, linkGoto.getGid())
                 .eq(LinkDO::getFullShortUrl, fullShortUrl)
                 .eq(LinkDO::getEnableStatus, 0));
-        return link == null ? null : link.getOriginUrl();
+        if (link == null) {
+            return null;
+        }
+        // 过期填空 A：过期校验。有效期类型是"自定义"(1)，并且 validDate 已经早于现在 → 当它不存在，返回 null
+        //   提示：Date 有个方法 before(另一个Date)；"现在" 就是 new Date()
+        if(Integer.valueOf(1).equals(link.getValidDateType())&&link.getValidDate()!=null&&link.getValidDate().before(new Date())){
+            return null;
+        }
+
+        return link;
+    }
+
+    /**
+     * 跳转缓存存多久（秒）。
+     * 永久短链：1 天 + 随机 0~10 分钟（随机数防缓存雪崩，之前就有）。
+     * 有有效期的短链：不能超过"离过期还剩多久"，否则缓存里的长链接还会继续跳转。
+     */
+    private long calcCacheSeconds(LinkDO link) {
+        long defaultSeconds = 24 * 60 * 60 + RandomUtil.randomInt(0, 600);
+        if (link.getValidDateType() == null || link.getValidDateType() == 0 || link.getValidDate() == null) {
+            return defaultSeconds;
+        }
+        // 过期填空 B：算出离过期还剩多少秒 remainSeconds
+        //   提示：(validDate 的毫秒时间戳 - 当前毫秒时间戳) / 1000，Date 取毫秒用 getTime()
+        long remainSeconds = (link.getValidDate().getTime()-System.currentTimeMillis())/1000;
+
+        // 过期填空 C：返回 defaultSeconds 和 remainSeconds 里【较小】的那个
+        //   提示：Math.???(a, b)。另外 Redis 的过期时间必须 > 0，remainSeconds 小于 1 时至少给 1
+        return Math.max(Math.min(defaultSeconds,remainSeconds), 1);
     }
 
     // ======================= 修改短链 =======================
@@ -230,7 +273,31 @@ public class LinkService {
         stringRedisTemplate.delete(key);
         // 说明：t_link_goto 路由表那一行这里先不删。
         //   留着它，generateShortUri 查重时这个短链码就不会被别人再用，避免"旧短链被别人复用"。
-        //   跳转时 queryOriginUrlFromDb 查 t_link 会因为 del_flag=1 查不到 → 返回 404，没问题。
+        //   跳转时 queryLinkFromDb 查 t_link 会因为 del_flag=1 查不到 → 返回 404，没问题。
+    }
+
+    // ======================= 分页查询 =======================
+    public IPage<LinkPageRespDTO> pageLink(LinkPageReqDTO req) {
+        // 1. 校验分组归属：不校验的话，猜到别人的 gid 就能看别人的短链
+        checkGroupBelongsToUser(req.getGid());
+
+        // 2. 查询条件。gid 是分片键：带上它，ShardingSphere 只路由到 1 张分表；
+        //    @TableLogic 会自动补 del_flag = 0，所以删掉的短链不用自己过滤
+        LambdaQueryWrapper<LinkDO> wrapper = new LambdaQueryWrapper<LinkDO>()
+                // 填空 ②：按 gid 过滤（参考 updateLink 里的 .eq 写法）
+                .eq(LinkDO::getGid, req.getGid())
+                .eq(LinkDO::getEnableStatus, 0)          // 只看启用的
+                .orderByDesc(LinkDO::getCreateTime);     // 新建的排前面
+
+        // 3. 填空 ③：执行分页查询
+        //    提示：new Page<>(第几页, 每页几条) 交给 linkMapper.selectPage(page, wrapper)
+        IPage<LinkDO> resultPage = new Page<LinkDO>(req.getCurrent(),req.getSize());
+        linkMapper.selectPage(resultPage,wrapper);
+
+        // 4. 填空 ④：把 IPage<LinkDO> 转成 IPage<LinkPageRespDTO>
+        //    提示：resultPage.convert(each -> BeanUtil.toBean(each, ???.class))
+        //    convert 只换 records 里的每一行，total / current / size 原样保留
+        return resultPage.convert(each -> BeanUtil.toBean(each, LinkPageRespDTO.class));
     }
 
     /** 校验分组属于当前登录用户，不属于就抛异常 */

@@ -5,7 +5,10 @@ import lombok.RequiredArgsConstructor;
 import org.example.common.Result;
 import org.example.dto.LinkCreateReqDTO;
 import org.example.dto.LinkCreateRespDTO;
+import org.example.dto.LinkPageReqDTO;
+import org.example.dto.LinkPageRespDTO;
 import org.example.dto.LinkUpdateReqDTO;
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import org.example.service.LinkService;
 import org.springframework.web.bind.annotation.*;
 
@@ -35,4 +38,10 @@ public class LinkController {
         return Result.success();
     }
 
+    /** 分页查询某个分组下的短链：GET /api/short-link/v1/link/page?gid=xxx&current=1&size=10
+     *  GET 请求的参数在 URL 上，不加 @RequestBody；Spring 会按字段名把 gid/current/size 填进对象 */
+    @GetMapping("/page")
+    public Result<IPage<LinkPageRespDTO>> page(@Valid LinkPageReqDTO req) {
+        return Result.success(linkService.pageLink(req));
+    }
 }
