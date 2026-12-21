@@ -46,6 +46,7 @@ public class LinkService {
     private final GroupMapper groupMapper;
     private final StringRedisTemplate stringRedisTemplate;
     private final RedissonClient redissonClient;
+    private final LinkRiskService linkRiskService;
 
     @Value("${short-link.domain}")      // 读 yml 里的 nurl.ink
     private String domain;
@@ -70,6 +71,9 @@ public class LinkService {
             }
         }
 
+
+        // 1.6 风控填空 C：规则层校验长链接，一行代码（调用 linkRiskService 的方法）
+        linkRiskService.checkOriginUrl(req.getOriginUrl());
 
         // 2. 生成短链码
         String shortUri = generateShortUri(req.getOriginUrl());
@@ -218,6 +222,10 @@ public class LinkService {
     public void updateLink(LinkUpdateReqDTO req) {
         // 1. 校验分组是不是当前用户的（防止改别人的短链）
         checkGroupBelongsToUser(req.getGid());
+
+        // 1.5 风控填空 D：修改也能换长链接，同样要过规则层。想一想：不加的话坏人会怎么绕过？
+        linkRiskService.checkOriginUrl(req.getOriginUrl());
+
 
         // 2. 更新 t_link。where 条件必须带 gid：gid 是分片键，
         //    带上它 ShardingSphere 只改 1 张分表；不带就会 16 张表全扫一遍
