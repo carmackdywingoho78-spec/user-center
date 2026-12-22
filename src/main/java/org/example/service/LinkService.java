@@ -96,6 +96,8 @@ public class LinkService {
         link.setUpdateTime(new Date());
         link.setDelTime(0L);
         link.setDelFlag(0);
+        // 填空 ④：新建的短链审核状态设成"待审"（不依赖数据库默认值，代码里写清楚意图）
+        link.setAuditStatus(0);
 
         // 4. 组装 t_link_goto 的一行（只存 短链 → gid）
         LinkGotoDO linkGoto = new LinkGotoDO();

@@ -17,6 +17,12 @@ public class LinkDO {
     private Integer clickNum;
     private String gid;
     private Integer enableStatus;
+    // 填空 ③：加 3 个字段，和表里的 audit_status / risk_score / risk_reason 对应
+    //   提示：MyBatis-Plus 默认把驼峰 auditStatus 映射成下划线 audit_status，不用加注解
+    //   tinyint 在 Java 里用什么类型？看看上面 enableStatus 是怎么写的
+    private Integer auditStatus;
+    private Integer riskScore;
+    private String riskReason;
     private Integer createdType;
     private Integer validDateType;
     private Date validDate;
