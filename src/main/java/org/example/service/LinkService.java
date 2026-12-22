@@ -23,6 +23,7 @@ import org.example.entity.LinkGotoDO;
 import org.example.mapper.GroupMapper;
 import org.example.mapper.LinkGotoMapper;
 import org.example.mapper.LinkMapper;
+import org.example.mq.LinkAuditProducer;
 import org.example.util.ShortUriUtil;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
@@ -47,6 +48,7 @@ public class LinkService {
     private final StringRedisTemplate stringRedisTemplate;
     private final RedissonClient redissonClient;
     private final LinkRiskService linkRiskService;
+    private final LinkAuditProducer linkAuditProducer;
 
     @Value("${short-link.domain}")      // 读 yml 里的 nurl.ink
     private String domain;
@@ -112,6 +114,11 @@ public class LinkService {
         } catch (DuplicateKeyException e) {
             throw new ClientException("短链接生成重复，请重试");
         }
+
+        // 5.5 风控填空 ③：发审核消息（一行，调用 linkAuditProducer 的 sendAfterCommit）
+        //    想一想：为什么放在 insert 之后，而不是放在最前面？
+        linkAuditProducer.sendAfterCommit(link);
+
 
         // 6. 返回给前端
         LinkCreateRespDTO resp = new LinkCreateRespDTO();

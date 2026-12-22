@@ -9,4 +9,9 @@ public class RedisKeyConstant {
 
     /** 风控：域名黑名单（Redis Set），运营用 SADD 添加 */
     public static final String RISK_DOMAIN_BLACKLIST_KEY = "short-link:risk:domain-blacklist";
+
+    /** 风控：异步审核消息队列（Redis Stream） */
+    public static final String RISK_AUDIT_STREAM_KEY = "short-link:risk:audit-stream";
+    /** 风控：消费者组名 */
+    public static final String RISK_AUDIT_GROUP = "short-link-risk-audit-group";
 }

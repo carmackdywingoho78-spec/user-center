@@ -14,3 +14,5 @@ mybatis-plus:
     log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
 short-link:
   domain: nurl.ink
+  risk:
+    high-score: 7    # 风险分 >= 这个值就自动停用，改这里不用改代码
