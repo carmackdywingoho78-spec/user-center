@@ -244,12 +244,15 @@ public class LinkService {
             throw new ClientException("短链接不存在");
         }
         // 重审填空 ①：长链接变了没有？用 Objects.equals 比较新旧 originUrl（它能处理 null，不会空指针）
-        boolean urlChanged = false;
+        boolean urlChanged = !Objects.equals(oldLink.getOriginUrl(), req.getOriginUrl());
 
         // 重审填空 ②：防"启用被拒短链"绕过。
         //   长链接没变 + 这条短链审核被拒（auditStatus == 2）+ 这次请求想启用它（enableStatus == 0）
         //   → throw new ClientException("审核未通过的短链不能启用")
         //   想一想：不加这条，坏人怎么让一条被停用的钓鱼短链重新生效？
+        if(!urlChanged&&Integer.valueOf(2).equals(oldLink.getAuditStatus())&&Integer.valueOf(0).equals(req.getEnableStatus())){
+            throw new ClientException("审核未通过的短链不能启用");
+        }
 
 
         // 2. 更新 t_link。where 条件必须带 gid：gid 是分片键，
@@ -267,6 +270,11 @@ public class LinkService {
         }
         // 重审填空 ③：长链接变了 → 审核状态打回待审(0)，风险分和原因清空(set 成 null)
         //   提示：if (urlChanged) { wrapper.set(...).set(...).set(...); }
+        if(urlChanged){
+            wrapper.set(LinkDO::getAuditStatus,0)
+                    .set(LinkDO::getRiskScore,null)
+                    .set(LinkDO::getRiskReason,null);
+        }
 
         // 填空 ①：执行更新，拿到"影响了几行"
         int rows = linkMapper.update(null,wrapper); // ← 改成调用 linkMapper 的 update 方法（实体传 null，条件传 wrapper）
@@ -285,6 +293,10 @@ public class LinkService {
         // 4. 重审填空 ④：长链接变了 → 发一条审核消息，让大模型按【新】长链接重新打分
         //   提示：消息要用新的 originUrl。先 oldLink.setOriginUrl(req.getOriginUrl())，再 linkAuditProducer.sendAfterCommit(oldLink)
         //   这个方法没有 @Transactional，sendAfterCommit 会走"没有事务直接发"的分支；update 已经自动提交，所以没问题
+        if (urlChanged) {
+            oldLink.setOriginUrl(req.getOriginUrl());
+            linkAuditProducer.sendAfterCommit(oldLink);
+        }
 
     }
 

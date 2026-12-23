@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.Date;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 风控 · 消费者：从 Stream 里取出"待审核"消息 → 打分 → 写回审核结果 → ACK。
@@ -65,6 +66,11 @@ public class LinkAuditConsumer implements StreamListener<String, MapRecord<Strin
         //    这条是旧链接的消息，审它没有意义（改的时候已经发了新消息）→ ACK 并 return
         //    想一想：不加这条，"旧消息"会把一个新的坏链接标成"通过"吗？
         //    提示：!Objects.equals(originUrl, link.getOriginUrl())，记得 import java.util.Objects
+        if(!Objects.equals(originUrl, link.getOriginUrl())){
+            log.info("长链接已被修改，跳过过期消息, fullShortUrl={}, 消息里={}, 库里={}", fullShortUrl, originUrl, link.getOriginUrl());
+            ack(record);
+            return;
+        }
 
 
         // 2. 打分（3a 是假打分，3b 换成大模型）
