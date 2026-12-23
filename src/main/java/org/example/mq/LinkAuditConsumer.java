@@ -61,6 +61,12 @@ public class LinkAuditConsumer implements StreamListener<String, MapRecord<Strin
         }
 
 
+        // 1.5 重审填空 ⑤：过期消息检查。消息里的 originUrl 和库里现在的不一样 → 说明审核期间长链接被改过，
+        //    这条是旧链接的消息，审它没有意义（改的时候已经发了新消息）→ ACK 并 return
+        //    想一想：不加这条，"旧消息"会把一个新的坏链接标成"通过"吗？
+        //    提示：!Objects.equals(originUrl, link.getOriginUrl())，记得 import java.util.Objects
+
+
         // 2. 打分（3a 是假打分，3b 换成大模型）
         AuditResult result = linkAuditScorer.score(originUrl);
         boolean highRisk = result.score() >= highScore;
@@ -70,6 +76,7 @@ public class LinkAuditConsumer implements StreamListener<String, MapRecord<Strin
                 .eq(LinkDO::getGid, gid)                      // 分片键，只改 1 张表
                 .eq(LinkDO::getFullShortUrl, fullShortUrl)
                 .eq(LinkDO::getAuditStatus,0)
+                .eq(LinkDO::getOriginUrl, originUrl)          // 写回时长链接也必须还是审的那个，防止审核途中被改
                 // 填空 ②：再加一个条件 audit_status = 0。
                 //   想一想：第 1 步已经查过了，为什么 update 里还要再判断一次？
 

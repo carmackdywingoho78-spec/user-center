@@ -1,25 +1,11 @@
 package org.example.mq;
 
-import org.springframework.stereotype.Component;
-
-import java.util.List;
-
 /**
- * 打分器。3a 阶段先用"假打分"把整条链路跑通，3b 再换成调大模型。
- * 只要方法签名不变（输入长链接，输出 AuditResult），换实现时消费者一行都不用改。
+ * 打分器接口。消费者只依赖这个接口，不关心背后是假打分还是大模型。
+ * 用哪个实现由 application.yml 里的 short-link.risk.scorer 决定（mock / llm）。
  */
-@Component
-public class LinkAuditScorer {
+public interface LinkAuditScorer {
 
-    private static final List<String> SUSPICIOUS_WORDS = List.of("login", "pay", "apk", "verify");
-
-    public AuditResult score(String originUrl) {
-        String lower = originUrl.toLowerCase();
-        for (String word : SUSPICIOUS_WORDS) {
-            if (lower.contains(word)) {
-                return new AuditResult(8, "【模拟】链接包含可疑关键词：" + word);
-            }
-        }
-        return new AuditResult(1, "【模拟】未发现风险");
-    }
+    /** 输入长链接，输出风险分 + 原因。失败直接抛异常（消费者不 ACK，消息留在 Pending，短链保持待审） */
+    AuditResult score(String originUrl);
 }

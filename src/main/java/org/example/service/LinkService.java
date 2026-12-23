@@ -35,6 +35,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
 import java.util.Date;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -235,6 +236,21 @@ public class LinkService {
         // 1.5 风控填空 D：修改也能换长链接，同样要过规则层。想一想：不加的话坏人会怎么绕过？
         linkRiskService.checkOriginUrl(req.getOriginUrl());
 
+        // 1.6 查出修改前的短链，用来判断"长链接有没有变"
+        LinkDO oldLink = linkMapper.selectOne(new LambdaQueryWrapper<LinkDO>()
+                .eq(LinkDO::getGid, req.getGid())
+                .eq(LinkDO::getFullShortUrl, req.getFullShortUrl()));
+        if (oldLink == null) {
+            throw new ClientException("短链接不存在");
+        }
+        // 重审填空 ①：长链接变了没有？用 Objects.equals 比较新旧 originUrl（它能处理 null，不会空指针）
+        boolean urlChanged = false;
+
+        // 重审填空 ②：防"启用被拒短链"绕过。
+        //   长链接没变 + 这条短链审核被拒（auditStatus == 2）+ 这次请求想启用它（enableStatus == 0）
+        //   → throw new ClientException("审核未通过的短链不能启用")
+        //   想一想：不加这条，坏人怎么让一条被停用的钓鱼短链重新生效？
+
 
         // 2. 更新 t_link。where 条件必须带 gid：gid 是分片键，
         //    带上它 ShardingSphere 只改 1 张分表；不带就会 16 张表全扫一遍
@@ -249,6 +265,9 @@ public class LinkService {
         if (req.getEnableStatus() != null) {
             wrapper.set(LinkDO::getEnableStatus, req.getEnableStatus());
         }
+        // 重审填空 ③：长链接变了 → 审核状态打回待审(0)，风险分和原因清空(set 成 null)
+        //   提示：if (urlChanged) { wrapper.set(...).set(...).set(...); }
+
         // 填空 ①：执行更新，拿到"影响了几行"
         int rows = linkMapper.update(null,wrapper); // ← 改成调用 linkMapper 的 update 方法（实体传 null，条件传 wrapper）
 
@@ -262,6 +281,11 @@ public class LinkService {
         //        为什么是"删"而不是"把新值 set 进去"？写在讲解里了
         String key = RedisKeyConstant.GOTO_SHORT_LINK_KEY + req.getFullShortUrl();
         stringRedisTemplate.delete(key);
+
+        // 4. 重审填空 ④：长链接变了 → 发一条审核消息，让大模型按【新】长链接重新打分
+        //   提示：消息要用新的 originUrl。先 oldLink.setOriginUrl(req.getOriginUrl())，再 linkAuditProducer.sendAfterCommit(oldLink)
+        //   这个方法没有 @Transactional，sendAfterCommit 会走"没有事务直接发"的分支；update 已经自动提交，所以没问题
+
     }
 
     // ======================= 删除短链 =======================
